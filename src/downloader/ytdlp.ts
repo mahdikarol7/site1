@@ -32,7 +32,8 @@ async function execYtDlp(
   url: string,
   outputPath: string,
   quality: string,
-  userId: number
+  userId: number,
+  skipFileSizeLimit: boolean = false
 ): Promise<{ stdout: string; stderr: string }> {
   const formatStr = `best[height<=${quality}][ext=mp4]/best[height<=${quality}]/best`;
   const args = [
@@ -46,7 +47,11 @@ async function execYtDlp(
     "--print-json",
   ];
 
-    const cmd = config.ytdlpPath || "yt-dlp";
+  if (!skipFileSizeLimit && config.maxFileSizeMB) {
+    args.push("--max-filesize", `${config.maxFileSizeMB * 1024 * 1024}`);
+  }
+
+  const cmd = config.ytdlpPath || "yt-dlp";
   return execFileAsync(cmd, args, {
     timeout: config.downloadTimeoutSec * 1000,
     maxBuffer: 10 * 1024 * 1024,
@@ -57,7 +62,8 @@ export async function downloadVideo(
   url: string,
   userId: number,
   quality: string = config.defaultQuality,
-  onProgress?: (status: string) => void
+  onProgress?: (status: string) => void,
+  isAdmin: boolean = false
 ): Promise<DownloadResult> {
   const filename = `${userId}_${Date.now()}.mp4`;
   const outputPath = path.join(config.tempDir, filename);
@@ -80,7 +86,7 @@ export async function downloadVideo(
 
     try {
       const dlStart = performance.now();
-      const { stdout, stderr } = await execYtDlp(url, outputPath, quality, userId);
+      const { stdout, stderr } = await execYtDlp(url, outputPath, quality, userId, isAdmin);
       const dlMs = Math.round(performance.now() - dlStart);
 
       logger.info(
@@ -161,6 +167,10 @@ export async function downloadVideo(
         if (execErr.stderr.includes("Sign in to confirm")) {
           logger.error({ userId, url, attempt }, "yt-dlp: sign-in required (not retrying)");
           throw new Error("This video requires sign-in and cannot be downloaded.");
+        }
+        if (!isAdmin && execErr.stderr.includes("File is larger than max-filesize")) {
+          logger.error({ userId, url, attempt }, "yt-dlp: file too large (not retrying)");
+          throw new Error(`Video exceeds the ${config.maxFileSizeMB}MB size limit.`);
         }
 
         // Transient error — retry if attempts remain

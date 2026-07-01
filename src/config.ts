@@ -44,6 +44,9 @@ const envSchema = z.object({
         .filter(Boolean)
     ),
   DATA_DIR: z.string().default("./data"),
+  MAX_CONCURRENT_DOWNLOADS: z.coerce.number().int().positive().default(2),
+  USER_COOLDOWN_SEC: z.coerce.number().int().min(10).max(20).default(15),
+  MAX_FILE_SIZE_MB: z.coerce.number().int().positive().default(100),
   DOWNLOAD_TIMEOUT_SEC: z.coerce.number().int().positive().default(120),
   LOG_LEVEL: z
     .enum(["trace", "debug", "info", "warn", "error", "fatal"])
@@ -73,6 +76,9 @@ export const config = {
   botToken: env.BOT_TOKEN,
   adminIds: env.ADMIN_IDS.map(Number),
   dataDir: path.resolve(env.DATA_DIR),
+  maxConcurrentDownloads: env.MAX_CONCURRENT_DOWNLOADS,
+  userCooldownSec: env.USER_COOLDOWN_SEC,
+  maxFileSizeMB: env.MAX_FILE_SIZE_MB,
   downloadTimeoutSec: env.DOWNLOAD_TIMEOUT_SEC,
   logLevel: env.LOG_LEVEL,
   tempDir: path.resolve(env.DATA_DIR, "temp"),

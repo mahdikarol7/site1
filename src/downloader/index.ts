@@ -36,11 +36,19 @@ interface DownloadJob {
 
 const activeDownloads = new Map<number, boolean>();
 const userQualities = new Map<number, string>();
+const lastDownloadAt = new Map<number, number>();
 let concurrentCount = 0;
 const downloadQueue: DownloadJob[] = [];
 
+function isAdmin(userId: number): boolean {
+  return config.adminIds.includes(userId);
+}
+
 function processQueue(): void {
-  while (downloadQueue.length > 0) {
+  while (
+    concurrentCount < config.maxConcurrentDownloads &&
+    downloadQueue.length > 0
+  ) {
     const job = downloadQueue.shift()!;
     concurrentCount++;
     executeDownload(job).finally(() => {
@@ -76,7 +84,7 @@ async function executeDownload(job: DownloadJob): Promise<void> {
       } catch {
         // Message might not exist yet
       }
-    });
+    }, isAdmin(userId));
     timer.phaseEnd("download");
 
     // --- DB update + cache store ---
@@ -167,6 +175,7 @@ async function executeDownload(job: DownloadJob): Promise<void> {
     }
   } finally {
     activeDownloads.delete(userId);
+    lastDownloadAt.set(userId, Date.now());
   }
 }
 
@@ -183,6 +192,7 @@ function formatSize(bytes: number): string {
 
 export async function queueDownload(ctx: Context, url: string): Promise<void> {
   const userId = ctx.from!.id;
+  const admin = isAdmin(userId);
 
   const validation = validateUrl(url);
   if (!validation.valid) {
@@ -226,6 +236,27 @@ export async function queueDownload(ctx: Context, url: string): Promise<void> {
       } else {
         await ctx.reply("The download failed. Please try again later.");
       }
+      return;
+    }
+  }
+
+  // --- User limits (admins bypass all) ---
+  if (!admin) {
+    // Per-user cooldown
+    const lastAt = lastDownloadAt.get(userId) ?? 0;
+    const elapsed = Date.now() - lastAt;
+    const cooldownMs = config.userCooldownSec * 1000;
+    if (elapsed < cooldownMs) {
+      if (videoId) failDownloadLock(videoId);
+      const waitSec = Math.ceil((cooldownMs - elapsed) / 1000);
+      await ctx.reply(`Please wait ${waitSec}s before requesting another download.`);
+      return;
+    }
+
+    // Concurrent limit check
+    if (activeDownloads.has(userId)) {
+      if (videoId) failDownloadLock(videoId);
+      await ctx.reply("You already have a download in progress. Please wait for it to finish.");
       return;
     }
   }
