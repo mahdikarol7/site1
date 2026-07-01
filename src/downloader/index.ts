@@ -3,6 +3,7 @@ import path from "path";
 import { Context, InputFile } from "grammy";
 import { config } from "../config.js";
 import { logger } from "../utils/logger.js";
+import { RequestTimer } from "../utils/timing.js";
 import { downloadVideo } from "./ytdlp.js";
 import { validateUrl } from "./validator.js";
 import {
@@ -80,6 +81,7 @@ function processQueue(): void {
 
 async function executeDownload(job: DownloadJob): Promise<void> {
   const { userId, url, ctx, quality, videoId } = job;
+  const timer = new RequestTimer(userId, url);
   const now = new Date().toISOString();
 
   runQuery(
@@ -94,6 +96,8 @@ async function executeDownload(job: DownloadJob): Promise<void> {
   const downloadId = row?.id;
 
   try {
+    // --- yt-dlp download + metadata extraction ---
+    timer.phaseStart("download");
     const result = await downloadVideo(url, userId, quality, async (status) => {
       try {
         const msgId = ctx.message!.message_id + 1;
@@ -102,7 +106,10 @@ async function executeDownload(job: DownloadJob): Promise<void> {
         // Message might not exist yet
       }
     });
+    timer.phaseEnd("download");
 
+    // --- DB update + cache store ---
+    timer.phaseStart("postProcessing");
     runQuery(
       `UPDATE downloads SET status = 'completed', file_path = ?, file_size = ?, duration = ?, completed_at = ? WHERE id = ?`,
       [result.filePath, result.fileSize, result.duration, new Date().toISOString(), downloadId ?? 0]
@@ -113,9 +120,13 @@ async function executeDownload(job: DownloadJob): Promise<void> {
     if (videoId) {
       storeCachedVideo(videoId, result.filePath, result.fileSize);
     }
+    timer.phaseEnd("postProcessing");
 
+    // --- Telegram upload ---
     const caption = `${result.title}\n\nDuration: ${formatDuration(result.duration)} | Size: ${formatSize(result.fileSize)}`;
 
+    timer.phaseStart("upload");
+    let uploadOk = true;
     try {
       await ctx.api.sendVideo(
         ctx.chat!.id,
@@ -123,6 +134,8 @@ async function executeDownload(job: DownloadJob): Promise<void> {
         { caption }
       );
     } catch (sendErr) {
+      uploadOk = false;
+      timer.recordError("upload", sendErr instanceof Error ? sendErr.message : "send failed");
       logger.error({ err: sendErr, userId }, "Failed to send video via Telegram");
       await ctx.reply("Failed to send the video. The file might be too large for Telegram (50MB limit).");
     } finally {
@@ -130,7 +143,10 @@ async function executeDownload(job: DownloadJob): Promise<void> {
         fs.unlinkSync(result.filePath);
       }
     }
+    timer.phaseEnd("upload");
 
+    // --- Cleanup ---
+    timer.phaseStart("cleanup");
     try {
       await ctx.api.deleteMessage(ctx.chat!.id, ctx.message!.message_id + 1);
     } catch {
@@ -142,8 +158,19 @@ async function executeDownload(job: DownloadJob): Promise<void> {
       releaseDownloadLock(videoId, fs.existsSync(cachedPath) ? cachedPath : undefined);
       runCacheCleanup();
     }
+    timer.phaseEnd("cleanup");
+
+    // --- Summary log ---
+    timer.logSummary((obj, msg) => {
+      if (uploadOk) {
+        logger.info(obj, msg);
+      } else {
+        logger.warn(obj, msg);
+      }
+    });
   } catch (err) {
     const errorMsg = err instanceof Error ? err.message : "Unknown error";
+    timer.recordError("download", errorMsg);
 
     if (videoId) {
       failDownloadLock(videoId);
@@ -153,6 +180,10 @@ async function executeDownload(job: DownloadJob): Promise<void> {
       `UPDATE downloads SET status = 'failed', error_message = ? WHERE id = ?`,
       [errorMsg, downloadId ?? 0]
     );
+
+    timer.logSummary((obj, msg) => {
+      logger.error(obj, `Download request FAILED — ${msg}`);
+    });
 
     try {
       await ctx.api.editMessageText(

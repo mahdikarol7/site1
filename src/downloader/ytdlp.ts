@@ -7,11 +7,55 @@ import { logger } from "../utils/logger.js";
 
 const execFileAsync = promisify(execFile);
 
+const MAX_RETRIES = 2;
+const RETRY_DELAY_MS = 2000;
+
 export interface DownloadResult {
   filePath: string;
   title: string;
   duration: number;
   fileSize: number;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isRetryableError(stderr: string): boolean {
+  // Retry on transient network / server errors, skip on permanent failures
+  if (stderr.includes("Video unavailable")) return false;
+  if (stderr.includes("Private video")) return false;
+  if (stderr.includes("Sign in to confirm")) return false;
+  if (stderr.includes("File is larger than max-filesize")) return false;
+  return true;
+}
+
+async function execYtDlp(
+  url: string,
+  outputPath: string,
+  quality: string,
+  userId: number
+): Promise<{ stdout: string; stderr: string }> {
+  const formatStr = `best[height<=${quality}][ext=mp4]/best[height<=${quality}]/best`;
+  const args = [
+    url,
+    "-o", outputPath,
+    "--format", formatStr,
+    "--no-playlist",
+    "--no-overwrites",
+    "--no-warnings",
+    "--merge-output-format", "mp4",
+    "--print-json",
+  ];
+
+  if (config.maxFileSizeMB) {
+    args.push("--max-filesize", `${config.maxFileSizeMB * 1024 * 1024}`);
+  }
+
+  return execFileAsync("yt-dlp", args, {
+    timeout: config.downloadTimeoutSec * 1000,
+    maxBuffer: 10 * 1024 * 1024,
+  });
 }
 
 export async function downloadVideo(
@@ -25,84 +69,150 @@ export async function downloadVideo(
 
   onProgress?.(`Downloading video (${quality}p)...`);
 
-  try {
-    const formatStr = `best[height<=${quality}][ext=mp4]/best[height<=${quality}]/best`;
-    const args = [
-      url,
-      "-o", outputPath,
-      "--format", formatStr,
-      "--no-playlist",
-      "--no-overwrites",
-      "--no-warnings",
-      "--merge-output-format", "mp4",
-      "--print-json",
-    ];
+  const attemptStart = performance.now();
+  let lastError: unknown = null;
 
-    if (config.maxFileSizeMB) {
-      args.push("--max-filesize", `${config.maxFileSizeMB * 1024 * 1024}`);
+  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    if (attempt > 0) {
+      const delay = RETRY_DELAY_MS * attempt;
+      logger.warn(
+        { userId, url, attempt, delay, lastError: lastError instanceof Error ? lastError.message : String(lastError) },
+        `Retrying yt-dlp (attempt ${attempt + 1}/${MAX_RETRIES + 1})`
+      );
+      onProgress?.(`Retry ${attempt}/${MAX_RETRIES}...`);
+      await sleep(delay);
     }
 
-    const { stdout, stderr } = await execFileAsync("yt-dlp", args, {
-      timeout: config.downloadTimeoutSec * 1000,
-      maxBuffer: 10 * 1024 * 1024,
-    });
+    try {
+      const dlStart = performance.now();
+      const { stdout, stderr } = await execYtDlp(url, outputPath, quality, userId);
+      const dlMs = Math.round(performance.now() - dlStart);
 
-    if (stderr) {
-      logger.warn({ stderr }, "yt-dlp stderr output");
-    }
+      logger.info(
+        { userId, url, dlMs, quality, attempt },
+        "yt-dlp execution finished"
+      );
 
-    const info = JSON.parse(stdout);
+      if (stderr) {
+        logger.warn({ stderr, userId, attempt }, "yt-dlp stderr output");
+      }
 
-    if (!fs.existsSync(outputPath)) {
-      throw new Error("Download completed but output file not found");
-    }
+      const parseStart = performance.now();
+      const info = JSON.parse(stdout);
+      const parseMs = Math.round(performance.now() - parseStart);
 
-    const stat = fs.statSync(outputPath);
+      if (!fs.existsSync(outputPath)) {
+        throw new Error("Download completed but output file not found");
+      }
 
-    onProgress?.("Download complete, sending video...");
+      const stat = fs.statSync(outputPath);
 
-    return {
-      filePath: outputPath,
-      title: info.title || "Untitled",
-      duration: info.duration || 0,
-      fileSize: stat.size,
-    };
-  } catch (err) {
-    if (fs.existsSync(outputPath)) {
-      fs.unlinkSync(outputPath);
-    }
+      logger.info(
+        {
+          userId,
+          url,
+          parseJsonMs: parseMs,
+          title: info.title,
+          duration: info.duration,
+          fileSize: stat.size,
+          attempt,
+        },
+        "yt-dlp output parsed"
+      );
 
-    if (err instanceof Error) {
+      onProgress?.("Download complete, sending video...");
+
+      return {
+        filePath: outputPath,
+        title: info.title || "Untitled",
+        duration: info.duration || 0,
+        fileSize: stat.size,
+      };
+    } catch (err) {
+      lastError = err;
+
+      // Clean up partial file before potential retry
+      if (fs.existsSync(outputPath)) {
+        fs.unlinkSync(outputPath);
+      }
+
+      if (!(err instanceof Error)) {
+        throw new Error("Download failed due to an unknown error");
+      }
+
+      // Timeout
       if ((err as NodeJS.ErrnoException).code === "ETIMEDOUT") {
+        if (attempt < MAX_RETRIES) continue;
+        const failedMs = Math.round(performance.now() - attemptStart);
+        logger.error(
+          { userId, url, failedMs, timeoutSec: config.downloadTimeoutSec, retries: attempt },
+          "yt-dlp download timed out after retries"
+        );
         throw new Error("Download timed out. The video might be too long or the server is slow.");
       }
+
       const execErr = err as { stderr?: string; stdout?: string };
+
       if (execErr.stderr) {
+        // Permanent failures — don't retry
         if (execErr.stderr.includes("Video unavailable")) {
+          logger.error({ userId, url, attempt }, "yt-dlp: video unavailable (not retrying)");
           throw new Error("This video is unavailable or has been removed.");
         }
         if (execErr.stderr.includes("Private video")) {
+          logger.error({ userId, url, attempt }, "yt-dlp: private video (not retrying)");
           throw new Error("This is a private video and cannot be downloaded.");
         }
         if (execErr.stderr.includes("Sign in to confirm")) {
+          logger.error({ userId, url, attempt }, "yt-dlp: sign-in required (not retrying)");
           throw new Error("This video requires sign-in and cannot be downloaded.");
         }
         if (execErr.stderr.includes("File is larger than max-filesize")) {
+          logger.error({ userId, url, attempt }, "yt-dlp: file too large (not retrying)");
           throw new Error(`Video exceeds the ${config.maxFileSizeMB}MB size limit.`);
         }
+
+        // Transient error — retry if attempts remain
+        if (isRetryableError(execErr.stderr) && attempt < MAX_RETRIES) {
+          logger.warn(
+            { userId, url, attempt, stderr: execErr.stderr },
+            "yt-dlp transient error, will retry"
+          );
+          continue;
+        }
       }
+
+      // Last attempt or non-retryable error
+      const failedMs = Math.round(performance.now() - attemptStart);
+      logger.error(
+        { userId, url, failedMs, err: err.message, retries: attempt, stderr: execErr.stderr },
+        "yt-dlp download failed"
+      );
       throw new Error(`Download failed: ${err.message}`);
     }
-    throw new Error("Download failed due to an unknown error");
   }
+
+  // Should never reach here, but satisfies TypeScript
+  const failedMs = Math.round(performance.now() - attemptStart);
+  logger.error({ userId, url, failedMs }, "yt-dlp download exhausted retries");
+  throw new Error("Download failed after all retries");
 }
 
 export async function getVideoInfo(url: string): Promise<{ title: string; duration: number }> {
-  const { stdout } = await execFileAsync(
-    "yt-dlp",
-    [url, "--print-json", "--skip-download", "--no-playlist"],
-    { timeout: 30000 }
-  );
-  const info = JSON.parse(stdout);
-  return { title: info.title || "Untitled", duration: info.duration || 0 };
+  const start = performance.now();
+  try {
+    const { stdout } = await execFileAsync(
+      "yt-dlp",
+      [url, "--print-json", "--skip-download", "--no-playlist"],
+      { timeout: 30000 }
+    );
+    const info = JSON.parse(stdout);
+    const ms = Math.round(performance.now() - start);
+    logger.info({ url, ms, title: info.title }, "getVideoInfo completed");
+    return { title: info.title || "Untitled", duration: info.duration || 0 };
+  } catch (err) {
+    const ms = Math.round(performance.now() - start);
+    logger.error({ url, ms, err }, "getVideoInfo failed");
+    throw err;
+  }
 }
