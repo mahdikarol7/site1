@@ -1,11 +1,8 @@
-import { execFile } from "child_process";
+import { spawn, ChildProcess } from "child_process";
 import fs from "fs";
 import path from "path";
-import { promisify } from "util";
 import { config } from "../config.js";
 import { logger } from "../utils/logger.js";
-
-const execFileAsync = promisify(execFile);
 
 const MAX_RETRIES = 2;
 const RETRY_DELAY_MS = 2000;
@@ -26,6 +23,59 @@ function isRetryableError(stderr: string): boolean {
   if (stderr.includes("Private video")) return false;
   if (stderr.includes("Sign in to confirm")) return false;
   return true;
+}
+
+function runYtDlp(
+  args: string[],
+  timeoutMs: number,
+  label: string
+): Promise<{ stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const cmd = config.ytdlpPath || "yt-dlp";
+    const child: ChildProcess = spawn(cmd, args, {
+      windowsHide: true,
+    });
+
+    let stdout = "";
+    let stderr = "";
+    let killed = false;
+
+    const timer = setTimeout(() => {
+      killed = true;
+      child.kill("SIGTERM");
+      // Force-kill after 3s if SIGTERM doesn't work (Windows)
+      setTimeout(() => {
+        try { child.kill("SIGKILL"); } catch {}
+      }, 3000);
+    }, timeoutMs);
+
+    child.stdout?.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString();
+    });
+
+    child.stderr?.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString();
+    });
+
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (killed) {
+        reject(Object.assign(new Error(`${label} timed out after ${timeoutMs / 1000}s`), { code: "ETIMEDOUT", stderr }));
+      } else if (code !== 0) {
+        const err = new Error(`${label} exited with code ${code}`);
+        (err as any).stderr = stderr;
+        (err as any).stdout = stdout;
+        reject(err);
+      } else {
+        resolve({ stdout, stderr });
+      }
+    });
+  });
 }
 
 async function execYtDlp(
@@ -56,11 +106,9 @@ async function execYtDlp(
     args.push("--proxy", proxyUrl);
   }
 
-  const cmd = config.ytdlpPath || "yt-dlp";
-  return execFileAsync(cmd, args, {
-    timeout: config.downloadTimeoutSec * 1000,
-    maxBuffer: 10 * 1024 * 1024,
-  });
+  logger.info({ userId, url, args, cmd: config.ytdlpPath || "yt-dlp" }, "Spawning yt-dlp");
+
+  return runYtDlp(args, config.downloadTimeoutSec * 1000, "yt-dlp download");
 }
 
 export async function downloadVideo(
@@ -90,6 +138,7 @@ export async function downloadVideo(
     }
 
     try {
+      logger.info({ userId, url, attempt }, "Starting yt-dlp download");
       const dlStart = performance.now();
       const { stdout, stderr } = await execYtDlp(url, outputPath, quality, userId, isAdmin);
       const dlMs = Math.round(performance.now() - dlStart);
@@ -100,7 +149,7 @@ export async function downloadVideo(
       );
 
       if (stderr) {
-        logger.warn({ stderr, userId, attempt }, "yt-dlp stderr output");
+        logger.warn({ stderr: stderr.slice(0, 500), userId, attempt }, "yt-dlp stderr output");
       }
 
       const parseStart = performance.now();
@@ -147,7 +196,7 @@ export async function downloadVideo(
       }
 
       // Timeout
-      if ((err as NodeJS.ErrnoException).code === "ETIMEDOUT") {
+      if ((err as any).code === "ETIMEDOUT" || err.message.includes("timed out")) {
         if (attempt < MAX_RETRIES) continue;
         const failedMs = Math.round(performance.now() - attemptStart);
         logger.error(
@@ -181,7 +230,7 @@ export async function downloadVideo(
         // Transient error — retry if attempts remain
         if (isRetryableError(execErr.stderr) && attempt < MAX_RETRIES) {
           logger.warn(
-            { userId, url, attempt, stderr: execErr.stderr },
+            { userId, url, attempt, stderr: execErr.stderr.slice(0, 500) },
             "yt-dlp transient error, will retry"
           );
           continue;
@@ -191,14 +240,13 @@ export async function downloadVideo(
       // Last attempt or non-retryable error
       const failedMs = Math.round(performance.now() - attemptStart);
       logger.error(
-        { userId, url, failedMs, err: err.message, retries: attempt, stderr: execErr.stderr },
+        { userId, url, failedMs, err: err.message, retries: attempt, stderr: execErr.stderr?.slice(0, 500) },
         "yt-dlp download failed"
       );
       throw new Error(`Download failed: ${err.message}`);
     }
   }
 
-  // Should never reach here, but satisfies TypeScript
   const failedMs = Math.round(performance.now() - attemptStart);
   logger.error({ userId, url, failedMs }, "yt-dlp download exhausted retries");
   throw new Error("Download failed after all retries");
@@ -212,11 +260,7 @@ export async function getVideoInfo(url: string): Promise<{ title: string; durati
     if (proxyUrl) {
       args.push("--proxy", proxyUrl);
     }
-    const { stdout } = await execFileAsync(
-      config.ytdlpPath || "yt-dlp",
-      args,
-      { timeout: 30000 }
-    );
+    const { stdout } = await runYtDlp(args, 30000, "getVideoInfo");
     const info = JSON.parse(stdout);
     const ms = Math.round(performance.now() - start);
     logger.info({ url, ms, title: info.title }, "getVideoInfo completed");
