@@ -1,4 +1,5 @@
 import fs from "fs";
+import { promises as fsp } from "fs";
 import path from "path";
 import { config } from "../config.js";
 import { logger } from "../utils/logger.js";
@@ -36,18 +37,18 @@ export function getCachedVideo(videoId: string): CacheEntry | undefined {
   return entry;
 }
 
-export function storeCachedVideo(
+export async function storeCachedVideo(
   videoId: string,
   sourceFilePath: string,
   fileSize: number
-): void {
+): Promise<void> {
   try {
     const cacheDir = getCacheDir();
     const cachedPath = path.join(cacheDir, `${videoId}.mp4`);
 
     if (!fs.existsSync(sourceFilePath)) return;
 
-    fs.copyFileSync(sourceFilePath, cachedPath);
+    await fsp.copyFile(sourceFilePath, cachedPath);
 
     const now = new Date().toISOString();
     runQuery(

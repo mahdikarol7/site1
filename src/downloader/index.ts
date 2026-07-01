@@ -3,14 +3,8 @@ import path from "path";
 import { Context, InputFile } from "grammy";
 import { config } from "../config.js";
 import { logger } from "../utils/logger.js";
-<<<<<<< HEAD
 import { downloadVideo } from "./ytdlp.js";
 import { validateYouTubeUrl } from "./validator.js";
-=======
-import { RequestTimer } from "../utils/timing.js";
-import { downloadVideo } from "./ytdlp.js";
-import { validateUrl } from "./validator.js";
->>>>>>> ba9ef51867bf0bf918fef30a9472079fe4319045
 import {
   createOrUpdateUser,
   incrementDownloadCount,
@@ -39,7 +33,6 @@ interface DownloadJob {
   videoId?: string;
 }
 
-<<<<<<< HEAD
 interface UserRateLimit {
   timestamps: number[];
 }
@@ -69,16 +62,6 @@ function isRateLimited(userId: number): boolean {
 
   userRate.timestamps.push(now);
   return false;
-=======
-const activeDownloads = new Map<number, boolean>();
-const userQualities = new Map<number, string>();
-const lastDownloadAt = new Map<number, number>();
-let concurrentCount = 0;
-const downloadQueue: DownloadJob[] = [];
-
-function isAdmin(userId: number): boolean {
-  return config.adminIds.includes(userId);
->>>>>>> ba9ef51867bf0bf918fef30a9472079fe4319045
 }
 
 function processQueue(): void {
@@ -97,10 +80,6 @@ function processQueue(): void {
 
 async function executeDownload(job: DownloadJob): Promise<void> {
   const { userId, url, ctx, quality, videoId } = job;
-<<<<<<< HEAD
-=======
-  const timer = new RequestTimer(userId, url);
->>>>>>> ba9ef51867bf0bf918fef30a9472079fe4319045
   const now = new Date().toISOString();
 
   runQuery(
@@ -115,11 +94,6 @@ async function executeDownload(job: DownloadJob): Promise<void> {
   const downloadId = row?.id;
 
   try {
-<<<<<<< HEAD
-=======
-    // --- yt-dlp download + metadata extraction ---
-    timer.phaseStart("download");
->>>>>>> ba9ef51867bf0bf918fef30a9472079fe4319045
     const result = await downloadVideo(url, userId, quality, async (status) => {
       try {
         const msgId = ctx.message!.message_id + 1;
@@ -127,16 +101,8 @@ async function executeDownload(job: DownloadJob): Promise<void> {
       } catch {
         // Message might not exist yet
       }
-<<<<<<< HEAD
     });
 
-=======
-    }, isAdmin(userId));
-    timer.phaseEnd("download");
-
-    // --- DB update + cache store ---
-    timer.phaseStart("postProcessing");
->>>>>>> ba9ef51867bf0bf918fef30a9472079fe4319045
     runQuery(
       `UPDATE downloads SET status = 'completed', file_path = ?, file_size = ?, duration = ?, completed_at = ? WHERE id = ?`,
       [result.filePath, result.fileSize, result.duration, new Date().toISOString(), downloadId ?? 0]
@@ -144,22 +110,24 @@ async function executeDownload(job: DownloadJob): Promise<void> {
 
     incrementDownloadCount(userId);
 
-    if (videoId) {
-      storeCachedVideo(videoId, result.filePath, result.fileSize);
-    }
-<<<<<<< HEAD
+    const caption = [
+      result.title,
+      "",
+      `Channel: ${result.channel}`,
+      result.channelSubscribers !== null ? `Subscribers: ${formatNumber(result.channelSubscribers)}` : null,
+      "",
+      `Duration: ${formatDuration(result.duration)} | Size: ${formatSize(result.fileSize)}`,
+      result.likeCount !== null ? `Likes: ${formatNumber(result.likeCount)}` : null,
+      result.commentCount !== null ? `Comments: ${formatNumber(result.commentCount)}` : null,
+    ].filter(Boolean).join("\n");
 
-    const caption = `${result.title}\n\nDuration: ${formatDuration(result.duration)} | Size: ${formatSize(result.fileSize)}`;
+    // Run cache store in parallel with Telegram send for faster delivery
+    const cachePromise = videoId
+      ? storeCachedVideo(videoId, result.filePath, result.fileSize).catch((err) =>
+          logger.error({ err, videoId }, "Cache store failed (non-blocking)")
+        )
+      : Promise.resolve();
 
-=======
-    timer.phaseEnd("postProcessing");
-
-    // --- Telegram upload ---
-    const caption = `${result.title}\n\nDuration: ${formatDuration(result.duration)} | Size: ${formatSize(result.fileSize)}`;
-
-    timer.phaseStart("upload");
-    let uploadOk = true;
->>>>>>> ba9ef51867bf0bf918fef30a9472079fe4319045
     try {
       await ctx.api.sendVideo(
         ctx.chat!.id,
@@ -167,26 +135,15 @@ async function executeDownload(job: DownloadJob): Promise<void> {
         { caption }
       );
     } catch (sendErr) {
-<<<<<<< HEAD
-=======
-      uploadOk = false;
-      timer.recordError("upload", sendErr instanceof Error ? sendErr.message : "send failed");
->>>>>>> ba9ef51867bf0bf918fef30a9472079fe4319045
       logger.error({ err: sendErr, userId }, "Failed to send video via Telegram");
       await ctx.reply("Failed to send the video. The file might be too large for Telegram (50MB limit).");
     } finally {
+      await cachePromise;
       if (fs.existsSync(result.filePath)) {
         fs.unlinkSync(result.filePath);
       }
     }
-<<<<<<< HEAD
 
-=======
-    timer.phaseEnd("upload");
-
-    // --- Cleanup ---
-    timer.phaseStart("cleanup");
->>>>>>> ba9ef51867bf0bf918fef30a9472079fe4319045
     try {
       await ctx.api.deleteMessage(ctx.chat!.id, ctx.message!.message_id + 1);
     } catch {
@@ -198,24 +155,8 @@ async function executeDownload(job: DownloadJob): Promise<void> {
       releaseDownloadLock(videoId, fs.existsSync(cachedPath) ? cachedPath : undefined);
       runCacheCleanup();
     }
-<<<<<<< HEAD
   } catch (err) {
     const errorMsg = err instanceof Error ? err.message : "Unknown error";
-=======
-    timer.phaseEnd("cleanup");
-
-    // --- Summary log ---
-    timer.logSummary((obj, msg) => {
-      if (uploadOk) {
-        logger.info(obj, msg);
-      } else {
-        logger.warn(obj, msg);
-      }
-    });
-  } catch (err) {
-    const errorMsg = err instanceof Error ? err.message : "Unknown error";
-    timer.recordError("download", errorMsg);
->>>>>>> ba9ef51867bf0bf918fef30a9472079fe4319045
 
     if (videoId) {
       failDownloadLock(videoId);
@@ -226,13 +167,6 @@ async function executeDownload(job: DownloadJob): Promise<void> {
       [errorMsg, downloadId ?? 0]
     );
 
-<<<<<<< HEAD
-=======
-    timer.logSummary((obj, msg) => {
-      logger.error(obj, `Download request FAILED — ${msg}`);
-    });
-
->>>>>>> ba9ef51867bf0bf918fef30a9472079fe4319045
     try {
       await ctx.api.editMessageText(
         ctx.chat!.id,
@@ -244,10 +178,6 @@ async function executeDownload(job: DownloadJob): Promise<void> {
     }
   } finally {
     activeDownloads.delete(userId);
-<<<<<<< HEAD
-=======
-    lastDownloadAt.set(userId, Date.now());
->>>>>>> ba9ef51867bf0bf918fef30a9472079fe4319045
   }
 }
 
@@ -262,16 +192,18 @@ function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function formatNumber(n: number | null): string {
+  if (n === null || n === undefined) return "N/A";
+  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1)}B`;
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
+  return n.toString();
+}
+
 export async function queueDownload(ctx: Context, url: string): Promise<void> {
   const userId = ctx.from!.id;
-<<<<<<< HEAD
 
   const validation = validateYouTubeUrl(url);
-=======
-  const admin = isAdmin(userId);
-
-  const validation = validateUrl(url);
->>>>>>> ba9ef51867bf0bf918fef30a9472079fe4319045
   if (!validation.valid) {
     await ctx.reply(validation.error!);
     return;
@@ -317,7 +249,6 @@ export async function queueDownload(ctx: Context, url: string): Promise<void> {
     }
   }
 
-<<<<<<< HEAD
   if (activeDownloads.has(userId)) {
     if (videoId) failDownloadLock(videoId);
     await ctx.reply("You already have a download in progress. Please wait for it to finish.");
@@ -335,27 +266,6 @@ export async function queueDownload(ctx: Context, url: string): Promise<void> {
       `Rate limit exceeded. You can download ${config.rateLimitMax} videos per hour. Try again in ${remaining} minutes.`
     );
     return;
-=======
-  // --- User limits (admins bypass all) ---
-  if (!admin) {
-    // Per-user cooldown
-    const lastAt = lastDownloadAt.get(userId) ?? 0;
-    const elapsed = Date.now() - lastAt;
-    const cooldownMs = config.userCooldownSec * 1000;
-    if (elapsed < cooldownMs) {
-      if (videoId) failDownloadLock(videoId);
-      const waitSec = Math.ceil((cooldownMs - elapsed) / 1000);
-      await ctx.reply(`Please wait ${waitSec}s before requesting another download.`);
-      return;
-    }
-
-    // Concurrent limit check
-    if (activeDownloads.has(userId)) {
-      if (videoId) failDownloadLock(videoId);
-      await ctx.reply("You already have a download in progress. Please wait for it to finish.");
-      return;
-    }
->>>>>>> ba9ef51867bf0bf918fef30a9472079fe4319045
   }
 
   createOrUpdateUser(userId, ctx.from!.username ?? null, ctx.from!.first_name ?? null);
