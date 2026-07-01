@@ -22,11 +22,9 @@ function sleep(ms: number): Promise<void> {
 }
 
 function isRetryableError(stderr: string): boolean {
-  // Retry on transient network / server errors, skip on permanent failures
   if (stderr.includes("Video unavailable")) return false;
   if (stderr.includes("Private video")) return false;
   if (stderr.includes("Sign in to confirm")) return false;
-  if (stderr.includes("File is larger than max-filesize")) return false;
   return true;
 }
 
@@ -48,11 +46,8 @@ async function execYtDlp(
     "--print-json",
   ];
 
-  if (config.maxFileSizeMB) {
-    args.push("--max-filesize", `${config.maxFileSizeMB * 1024 * 1024}`);
-  }
-
-  return execFileAsync("yt-dlp", args, {
+    const cmd = config.ytdlpPath || "yt-dlp";
+  return execFileAsync(cmd, args, {
     timeout: config.downloadTimeoutSec * 1000,
     maxBuffer: 10 * 1024 * 1024,
   });
@@ -167,10 +162,6 @@ export async function downloadVideo(
           logger.error({ userId, url, attempt }, "yt-dlp: sign-in required (not retrying)");
           throw new Error("This video requires sign-in and cannot be downloaded.");
         }
-        if (execErr.stderr.includes("File is larger than max-filesize")) {
-          logger.error({ userId, url, attempt }, "yt-dlp: file too large (not retrying)");
-          throw new Error(`Video exceeds the ${config.maxFileSizeMB}MB size limit.`);
-        }
 
         // Transient error — retry if attempts remain
         if (isRetryableError(execErr.stderr) && attempt < MAX_RETRIES) {
@@ -202,7 +193,7 @@ export async function getVideoInfo(url: string): Promise<{ title: string; durati
   const start = performance.now();
   try {
     const { stdout } = await execFileAsync(
-      "yt-dlp",
+      config.ytdlpPath || "yt-dlp",
       [url, "--print-json", "--skip-download", "--no-playlist"],
       { timeout: 30000 }
     );

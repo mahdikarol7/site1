@@ -34,42 +34,13 @@ interface DownloadJob {
   videoId?: string;
 }
 
-interface UserRateLimit {
-  timestamps: number[];
-}
-
 const activeDownloads = new Map<number, boolean>();
-const rateLimits = new Map<number, UserRateLimit>();
 const userQualities = new Map<number, string>();
 let concurrentCount = 0;
 const downloadQueue: DownloadJob[] = [];
 
-function isRateLimited(userId: number): boolean {
-  const now = Date.now();
-  const userRate = rateLimits.get(userId);
-
-  if (!userRate) {
-    rateLimits.set(userId, { timestamps: [now] });
-    return false;
-  }
-
-  userRate.timestamps = userRate.timestamps.filter(
-    (t) => now - t < config.rateLimitWindowMs
-  );
-
-  if (userRate.timestamps.length >= config.rateLimitMax) {
-    return true;
-  }
-
-  userRate.timestamps.push(now);
-  return false;
-}
-
 function processQueue(): void {
-  while (
-    concurrentCount < config.maxConcurrentDownloads &&
-    downloadQueue.length > 0
-  ) {
+  while (downloadQueue.length > 0) {
     const job = downloadQueue.shift()!;
     concurrentCount++;
     executeDownload(job).finally(() => {
@@ -257,25 +228,6 @@ export async function queueDownload(ctx: Context, url: string): Promise<void> {
       }
       return;
     }
-  }
-
-  if (activeDownloads.has(userId)) {
-    if (videoId) failDownloadLock(videoId);
-    await ctx.reply("You already have a download in progress. Please wait for it to finish.");
-    return;
-  }
-
-  if (isRateLimited(userId)) {
-    if (videoId) failDownloadLock(videoId);
-    const remaining = Math.ceil(
-      (config.rateLimitWindowMs -
-        (Date.now() - (rateLimits.get(userId)?.timestamps[0] ?? 0))) /
-        60000
-    );
-    await ctx.reply(
-      `Rate limit exceeded. You can download ${config.rateLimitMax} videos per hour. Try again in ${remaining} minutes.`
-    );
-    return;
   }
 
   createOrUpdateUser(userId, ctx.from!.username ?? null, ctx.from!.first_name ?? null);
