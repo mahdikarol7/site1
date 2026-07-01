@@ -51,6 +51,11 @@ async function execYtDlp(
     args.push("--max-filesize", `${config.maxFileSizeMB * 1024 * 1024}`);
   }
 
+  const proxyUrl = process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy;
+  if (proxyUrl) {
+    args.push("--proxy", proxyUrl);
+  }
+
   const cmd = config.ytdlpPath || "yt-dlp";
   return execFileAsync(cmd, args, {
     timeout: config.downloadTimeoutSec * 1000,
@@ -202,9 +207,14 @@ export async function downloadVideo(
 export async function getVideoInfo(url: string): Promise<{ title: string; duration: number }> {
   const start = performance.now();
   try {
+    const args = [url, "--print-json", "--skip-download", "--no-playlist"];
+    const proxyUrl = process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy;
+    if (proxyUrl) {
+      args.push("--proxy", proxyUrl);
+    }
     const { stdout } = await execFileAsync(
       config.ytdlpPath || "yt-dlp",
-      [url, "--print-json", "--skip-download", "--no-playlist"],
+      args,
       { timeout: 30000 }
     );
     const info = JSON.parse(stdout);

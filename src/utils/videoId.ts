@@ -27,9 +27,14 @@ export async function extractVideoId(url: string): Promise<string | null> {
   if (fromUrl) return fromUrl;
 
   try {
+    const args = [url, "--dump-json", "--skip-download", "--no-playlist"];
+    const proxyUrl = process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy;
+    if (proxyUrl) {
+      args.push("--proxy", proxyUrl);
+    }
     const { stdout } = await execFileAsync(
       config.ytdlpPath || "yt-dlp",
-      [url, "--dump-json", "--skip-download", "--no-playlist"],
+      args,
       { timeout: 15_000, maxBuffer: 1024 * 1024 }
     );
     const info = JSON.parse(stdout);
