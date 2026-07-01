@@ -18,7 +18,12 @@ async function main(): Promise<void> {
   if (PROXY_URL) {
     logger.info({ proxy: PROXY_URL }, "Proxy configured");
   }
+<<<<<<< HEAD
   logger.info("Starting YouTube Shorts Downloader Bot...");
+=======
+  logger.info({ ytdlpPath: config.ytdlpPath ?? "NOT FOUND" }, "yt-dlp path resolved");
+  logger.info("Starting Video Downloader Bot (TikTok + YouTube)...");
+>>>>>>> ba9ef51867bf0bf918fef30a9472079fe4319045
 
   await initDatabase();
   logger.info("Database initialized");

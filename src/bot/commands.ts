@@ -12,9 +12,19 @@ export async function startCommand(ctx: Context): Promise<void> {
   createOrUpdateUser(userId, username, firstName);
 
   await ctx.reply(
+<<<<<<< HEAD
     "Welcome to YouTube Shorts Downloader!\n\n" +
       "Send me a YouTube or YouTube Shorts link and I'll download the video for you.\n\n" +
       "Supported formats:\n" +
+=======
+    "Welcome to Video Downloader!\n\n" +
+      "Send me a TikTok or YouTube link and I'll download the video for you.\n\n" +
+      "Supported TikTok formats:\n" +
+      "- tiktok.com/@user/video/...\n" +
+      "- vm.tiktok.com/...\n" +
+      "- tiktok.com/t/...\n\n" +
+      "Supported YouTube formats:\n" +
+>>>>>>> ba9ef51867bf0bf918fef30a9472079fe4319045
       "- youtube.com/shorts/...\n" +
       "- youtube.com/watch?v=...\n" +
       "- youtu.be/...\n\n" +
@@ -29,11 +39,21 @@ export async function startCommand(ctx: Context): Promise<void> {
 export async function helpCommand(ctx: Context): Promise<void> {
   await ctx.reply(
     "How to use this bot:\n\n" +
+<<<<<<< HEAD
       "1. Find a YouTube video or Shorts link\n" +
+=======
+      "1. Find a TikTok or YouTube video link\n" +
+>>>>>>> ba9ef51867bf0bf918fef30a9472079fe4319045
       "2. Send the link to this chat\n" +
       "3. Wait for the download to complete\n" +
       "4. The video will be sent to you automatically\n\n" +
       "Supported links:\n" +
+<<<<<<< HEAD
+=======
+      "- tiktok.com/@user/video/...\n" +
+      "- vm.tiktok.com/...\n" +
+      "- tiktok.com/t/...\n" +
+>>>>>>> ba9ef51867bf0bf918fef30a9472079fe4319045
       "- youtube.com/shorts/...\n" +
       "- youtube.com/watch?v=...\n" +
       "- youtu.be/...\n\n" +

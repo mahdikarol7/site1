@@ -1,8 +1,15 @@
 {
+<<<<<<< HEAD
   "name": "youtube-shorts-bot",
   "version": "1.0.0",
   "type": "module",
   "description": "Telegram bot to download YouTube Shorts videos",
+=======
+  "name": "video-downloader",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Telegram bot to download TikTok and YouTube videos",
+>>>>>>> ba9ef51867bf0bf918fef30a9472079fe4319045
   "main": "dist/index.js",
   "scripts": {
     "build": "tsc",
@@ -12,6 +19,10 @@
   },
   "keywords": [
     "telegram-bot",
+<<<<<<< HEAD
+=======
+    "tiktok",
+>>>>>>> ba9ef51867bf0bf918fef30a9472079fe4319045
     "youtube",
     "yt-dlp"
   ],
