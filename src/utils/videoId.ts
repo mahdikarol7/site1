@@ -1,5 +1,6 @@
 import { execFile } from "child_process";
 import { promisify } from "util";
+import { config } from "../config.js";
 import { logger } from "./logger.js";
 
 const execFileAsync = promisify(execFile);
@@ -27,7 +28,7 @@ export async function extractVideoId(url: string): Promise<string | null> {
 
   try {
     const { stdout } = await execFileAsync(
-      "yt-dlp",
+      config.ytdlpPath || "yt-dlp",
       [url, "--dump-json", "--skip-download", "--no-playlist"],
       { timeout: 15_000, maxBuffer: 1024 * 1024 }
     );
